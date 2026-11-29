@@ -4,6 +4,10 @@
 #include <ctype.h>
 #include <time.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 #define Pawn 1
 #define Rook 2
 #define Bishop 3
@@ -18,7 +22,15 @@ int color[8][8];
 #define WHITE 1
 #define BLACK 0
 int turn = WHITE;
+int white_player = 1;
+int en_passant_row = -1;
+int en_passant_col = -1;
 
+/*
+ * Returns a uniformly distributed result from 1 through 20. Rejected rand()
+ * values avoid modulo bias; the random-number generator must be seeded by the
+ * caller before this function is used.
+ */
 int roll_d20(void)
 {
     int range = RAND_MAX - (RAND_MAX % 20);
@@ -30,10 +42,23 @@ int roll_d20(void)
     return roll % 20 + 1;
 }
 
+int player_for_color(int pieceColor)
+{
+    if (pieceColor == WHITE)
+        return white_player;
+    return white_player == 1 ? 2 : 1;
+}
+
+/*
+ * Clears the board and color arrays, then places both sides' pieces in their
+ * standard chess starting positions. Empty squares remain marked as Empty.
+ */
 void init_board(void)
 {
     memset(board, 0, sizeof(board));
     memset(color, 0, sizeof(color));
+    en_passant_row = -1;
+    en_passant_col = -1;
 
     int backrank[8] = {Rook, Knight, Bishop, Queen, King, Bishop, Knight, Rook};
 
@@ -51,27 +76,170 @@ void init_board(void)
     }
 }
 
+void place_piece(int row, int col, int piece, int pieceColor)
+{
+    board[row][col] = piece;
+    color[row][col] = pieceColor;
+}
+
+void setup_scenario(int scenario)
+{
+    turn = WHITE;
+    en_passant_row = -1;
+    en_passant_col = -1;
+
+    if (scenario == 1)
+    {
+        init_board();
+        return;
+    }
+
+    memset(board, 0, sizeof(board));
+    memset(color, 0, sizeof(color));
+
+    switch (scenario)
+    {
+    case 2:
+        place_piece(7, 4, King, WHITE);
+        place_piece(0, 4, King, BLACK);
+        place_piece(3, 4, Pawn, WHITE);
+        place_piece(3, 3, Pawn, BLACK);
+        en_passant_row = 2;
+        en_passant_col = 3;
+        printf("En passant setup: White can try e5 to d6.\n");
+        break;
+    case 3:
+        place_piece(7, 4, King, WHITE);
+        place_piece(0, 4, King, BLACK);
+        place_piece(4, 0, Rook, WHITE);
+        place_piece(1, 0, Pawn, BLACK);
+        printf("Capture setup: White's rook on a4 can capture the pawn on a7.\n");
+        break;
+    case 4:
+        place_piece(7, 4, King, WHITE);
+        place_piece(7, 7, Rook, WHITE);
+        place_piece(0, 4, King, BLACK);
+        printf("Castling setup: White can try e1 to g1.\n");
+        break;
+    case 5:
+        place_piece(7, 4, King, WHITE);
+        place_piece(0, 4, King, BLACK);
+        place_piece(1, 0, Pawn, WHITE);
+        printf("Promotion setup: White can move a7 to a8 to promote.\n");
+        break;
+    case 6:
+        place_piece(7, 0, King, WHITE);
+        place_piece(0, 4, King, BLACK);
+        place_piece(1, 4, Rook, WHITE);
+        turn = BLACK;
+        printf("Check setup: Black is in check and should find a safe move.\n");
+        break;
+    case 7:
+        place_piece(2, 5, King, WHITE);
+        place_piece(0, 7, King, BLACK);
+        place_piece(1, 6, Queen, WHITE);
+        turn = BLACK;
+        printf("Checkmate setup: Black is checkmated.\n");
+        break;
+    }
+}
+
+int choose_scenario(void)
+{
+    char selection[32];
+    char *end;
+    long scenario;
+
+    printf("Choose a game:\n");
+    printf("1. Standard game (return to standard game)\n");
+    printf("2. En passant\n");
+    printf("3. Taking pieces (one capture)\n");
+    printf("4. Castling\n");
+    printf("5. Promoting\n");
+    printf("6. Check\n");
+    printf("7. Checkmate\n");
+
+    while (1)
+    {
+        printf("Game (1-7): ");
+        if (fgets(selection, sizeof(selection), stdin) == NULL)
+            return -1;
+
+        scenario = strtol(selection, &end, 10);
+        while (*end != '\0' && isspace((unsigned char)*end))
+            end++;
+        if (end != selection && *end == '\0' && scenario >= 1 && scenario <= 7)
+            return (int)scenario;
+        printf("Please enter a number from 1 to 7.\n");
+    }
+}
+
+int choose_promotion_piece(void)
+{
+    char selection[32];
+
+    while (1)
+    {
+        printf("Choose promotion: Queen (Q), Rook (R), Bishop (B), or Knight (N): ");
+        if (fgets(selection, sizeof(selection), stdin) == NULL)
+            return Empty;
+
+        selection[strcspn(selection, "\r\n")] = '\0';
+        char *choice = selection;
+        while (*choice != '\0' && isspace((unsigned char)*choice))
+            choice++;
+        char *end = choice + strlen(choice);
+        while (end > choice && isspace((unsigned char)end[-1]))
+            end--;
+
+        if (end - choice == 1)
+        {
+            switch (toupper((unsigned char)*choice))
+            {
+            case 'Q':
+                return Queen;
+            case 'R':
+                return Rook;
+            case 'B':
+                return Bishop;
+            case 'N':
+                return Knight;
+            }
+        }
+
+        printf("Please enter Q, R, B, or N.\n");
+    }
+}
+
+/*
+ * Converts a piece identifier and its color into a UTF-8 board symbol. White
+ * uses the white chess glyphs and Black the black glyphs.
+ */
 const char *piece_char(int piece, int pieceColor)
 {
     switch (piece)
     {
     case Pawn:
-        return pieceColor == WHITE ? "P" : "p";
+        return pieceColor == WHITE ? "♟" : "♙";
     case Rook:
-        return pieceColor == WHITE ? "R" : "r";
+        return pieceColor == WHITE ? "♜" : "♖";
     case Knight:
-        return pieceColor == WHITE ? "N" : "n";
+        return pieceColor == WHITE ? "♞" : "♘";
     case Bishop:
-        return pieceColor == WHITE ? "B" : "b";
+        return pieceColor == WHITE ? "♝" : "♗";
     case Queen:
-        return pieceColor == WHITE ? "Q" : "q";
+        return pieceColor == WHITE ? "♛" : "♕";
     case King:
-        return pieceColor == WHITE ? "K" : "k";
+        return pieceColor == WHITE ? "♚" : "♔";
     default:
         return "-";
     }
 }
 
+/*
+ * Prints the current global board to the console with chess file and rank
+ * labels. Occupied squares use piece_char(); empty squares use underscores.
+ */
 void displayboard(void)
 {
     printf("\n  a b c d e f g h\n");
@@ -80,19 +248,30 @@ void displayboard(void)
         printf("%d ", 8 - r);
         for (int c = 0; c < 8; c++)
         {
-            printf("%c ", board[r][c] ? piece_char(board[r][c], color[r][c])[0] : '_');
+            printf("%s ", board[r][c] ? piece_char(board[r][c], color[r][c]) : "_");
         }
         printf("%d\n", 8 - r);
     }
     printf("  a b c d e f g h\n\n");
 }
 
+/*
+ * Prompts for a chess square such as "e2" and converts it to a board index
+ * (row * 8 + column). Returns -1 for malformed input or input failure, and
+ * -2 when the user enters "q" or "quit", and -3 when they request the game
+ * selection menu.
+ */
 int input(const char *prompt)
 {
-    char square[16];
+    char square[32];
     printf("%s", prompt);
-    if (scanf("%15s", square) != 1)
+    if (fgets(square, sizeof(square), stdin) == NULL)
         return -1;
+
+    square[strcspn(square, "\r\n")] = '\0';
+
+    if (strcmp(square, "scenario") == 0)
+        return -3;
 
     if (strcmp(square, "quit") == 0 || strcmp(square, "q") == 0)
         return -2;
@@ -110,6 +289,11 @@ int input(const char *prompt)
     return row * 8 + col;
 }
 
+/*
+ * Checks whether every square between two positions on the same rank or file
+ * is empty. The destination itself is not examined. Returns 1 for a clear
+ * straight path and 0 for a non-straight or obstructed path.
+ */
 int is_clear_straight_path(int fromRow, int fromCol, int toRow, int toCol)
 {
     if (fromRow != toRow && fromCol != toCol)
@@ -130,6 +314,11 @@ int is_clear_straight_path(int fromRow, int fromCol, int toRow, int toCol)
     return 1;
 }
 
+/*
+ * Checks whether every square between two positions on a diagonal is empty.
+ * The destination itself is not examined. Returns 1 for a clear diagonal path
+ * and 0 when the positions are not diagonal or an intermediate square blocks it.
+ */
 int is_clear_diagonal_path(int fromRow, int fromCol, int toRow, int toCol)
 {
     if (abs(toRow - fromRow) != abs(toCol - fromCol))
@@ -150,6 +339,12 @@ int is_clear_diagonal_path(int fromRow, int fromCol, int toRow, int toCol)
     return 1;
 }
 
+/*
+ * Tests a piece's movement pattern and any path or destination occupancy rules
+ * against the global board. Coordinates are zero-based board row and column.
+ * Returns 1 when the piece can make this geometric move and 0 otherwise; turn
+ * ownership and whether the move leaves its king in check are handled elsewhere.
+ */
 int is_legal_piece_move(int piece, int fromRow, int fromCol, int toRow, int toCol)
 {
     if (fromRow == toRow && fromCol == toCol)
@@ -182,6 +377,11 @@ int is_legal_piece_move(int piece, int fromRow, int fromCol, int toRow, int toCo
         /* Diagonal capture */
         if (absCol == 1 && dRow == forward)
         {
+            if (board[toRow][toCol] == Empty &&
+                toRow == en_passant_row && toCol == en_passant_col &&
+                board[fromRow][toCol] == Pawn &&
+                color[fromRow][toCol] != pieceColor)
+                return 1;
             return (board[toRow][toCol] != Empty && color[toRow][toCol] != pieceColor);
         }
         return 0;
@@ -245,6 +445,10 @@ int is_legal_piece_move(int piece, int fromRow, int fromCol, int toRow, int toCo
     }
 }
 
+/*
+ * Searches the board for the king of kingColor. On success, writes its row and
+ * column through kRow and kCol and returns 1; returns 0 if that king is absent.
+ */
 int find_king(int kingColor, int *kRow, int *kCol)
 {
     for (int r = 0; r < 8; r++)
@@ -262,6 +466,11 @@ int find_king(int kingColor, int *kRow, int *kCol)
     return 0;
 }
 
+/*
+ * Determines whether the specified color's king is attacked by any opposing
+ * piece, using is_legal_piece_move() to test each enemy piece. Returns 1 when
+ * an attack is found and 0 otherwise; a missing king is treated as not in check.
+ */
 int is_in_check(int kingColor)
 {
     int kRow = -1;
@@ -284,6 +493,12 @@ int is_in_check(int kingColor)
     return 0;
 }
 
+/*
+ * Searches every piece belonging to playerColor and tries every possible
+ * destination. Each geometrically valid move is temporarily applied so the
+ * king can be checked, then the board is restored. Returns 1 as soon as a move
+ * that leaves the king safe is found, or 0 if no such move exists.
+ */
 int has_legal_moves(int playerColor)
 {
     for (int fr = 0; fr < 8; fr++)
@@ -304,13 +519,28 @@ int has_legal_moves(int playerColor)
                         if (!is_legal_piece_move(p, fr, fc, tr, tc))
                             continue;
 
+                        int captureRow = tr;
+                        int captureCol = tc;
+                        if (p == Pawn && board[tr][tc] == Empty &&
+                            fc != tc && tr == en_passant_row && tc == en_passant_col)
+                        {
+                            captureRow = fr;
+                        }
+
                         /* Simulate move to check if it leaves own king in check */
                         int savedPiece = board[tr][tc];
                         int savedColor = color[tr][tc];
+                        int savedCapturePiece = board[captureRow][captureCol];
+                        int savedCaptureColor = color[captureRow][captureCol];
 
                         board[tr][tc] = p;
                         color[tr][tc] = playerColor;
                         board[fr][fc] = Empty;
+                        if (captureRow != tr || captureCol != tc)
+                        {
+                            board[captureRow][captureCol] = Empty;
+                            color[captureRow][captureCol] = Empty;
+                        }
 
                         int inCheck = is_in_check(playerColor);
 
@@ -319,6 +549,8 @@ int has_legal_moves(int playerColor)
                         color[fr][fc] = playerColor;
                         board[tr][tc] = savedPiece;
                         color[tr][tc] = savedColor;
+                        board[captureRow][captureCol] = savedCapturePiece;
+                        color[captureRow][captureCol] = savedCaptureColor;
 
                         if (!inCheck)
                             return 1; /* Found at least one legal move */
@@ -330,9 +562,21 @@ int has_legal_moves(int playerColor)
     return 0;
 }
 
+/*
+ * Reads and validates the current player's move, including ownership, piece
+ * movement, and king safety. A legal non-capture moves normally; a capture
+ * rolls one d20 for each side and updates the board according to the result.
+ * Also completes castling and resolves pawn promotion when applicable, then switches
+ * turns. Returns 1 after a completed move, 0 for invalid/rejected input, -2
+ * when the user requests to forfeit, -3 to open the game selection menu, or
+ * -4 if promotion choice input ends unexpectedly.
+ */
 int move(void)
 {
-    int from = input("Move from (e.g. e2, or 'q' to forfeit): ");
+    printf("===================================================\n");
+    int from = input("Move from (e.g. e2, 'scenario' to switch games, or 'q' to forfeit): ");
+    if (from == -3)
+        return -3;
     if (from == -2)
         return -2;
     if (from < 0)
@@ -341,7 +585,9 @@ int move(void)
         return 0;
     }
 
-    int to = input("Move to (e.g. e4): ");
+    int to = input("Move to (e.g. e4, 'scenario' to switch games, or 'q' to forfeit): ");
+    if (to == -3)
+        return -3;
     if (to == -2)
         return -2;
     if (to < 0)
@@ -349,7 +595,7 @@ int move(void)
         printf("Invalid destination square.\n");
         return 0;
     }
-
+    printf("===================================================\n");
     if (from == to)
     {
         printf("Starting square and destination cannot be the same.\n");
@@ -362,6 +608,11 @@ int move(void)
     int toCol = to % 8;
     int piece = board[fromRow][fromCol];
     int movingColor = color[fromRow][fromCol];
+    int enPassantCapture = piece == Pawn && board[toRow][toCol] == Empty &&
+                           fromCol != toCol && toRow == en_passant_row &&
+                           toCol == en_passant_col;
+    int captureRow = enPassantCapture ? fromRow : toRow;
+    int captureCol = toCol;
 
     if (piece == Empty)
     {
@@ -387,10 +638,17 @@ int move(void)
     /* Verify move does not leave own king in check */
     int savedDestPiece = board[toRow][toCol];
     int savedDestColor = color[toRow][toCol];
+    int savedCapturePiece = board[captureRow][captureCol];
+    int savedCaptureColor = color[captureRow][captureCol];
 
     board[toRow][toCol] = piece;
     color[toRow][toCol] = movingColor;
     board[fromRow][fromCol] = Empty;
+    if (enPassantCapture)
+    {
+        board[captureRow][captureCol] = Empty;
+        color[captureRow][captureCol] = Empty;
+    }
 
     if (is_in_check(movingColor))
     {
@@ -398,6 +656,8 @@ int move(void)
         color[fromRow][fromCol] = movingColor;
         board[toRow][toCol] = savedDestPiece;
         color[toRow][toCol] = savedDestColor;
+        board[captureRow][captureCol] = savedCapturePiece;
+        color[captureRow][captureCol] = savedCaptureColor;
         printf("Illegal move: this move puts or leaves your King in check!\n");
         return 0;
     }
@@ -407,11 +667,14 @@ int move(void)
     color[fromRow][fromCol] = movingColor;
     board[toRow][toCol] = savedDestPiece;
     color[toRow][toCol] = savedDestColor;
+    board[captureRow][captureCol] = savedCapturePiece;
+    color[captureRow][captureCol] = savedCaptureColor;
 
-    if (savedDestPiece != Empty)
+    if (savedDestPiece != Empty || enPassantCapture)
     {
         int attackerRoll = roll_d20();
         int defenderRoll = roll_d20();
+        printf("\n\n===================================================\n");
         printf("Capture roll: %s rolls %d; %s rolls %d.\n",
                movingColor == WHITE ? "WHITE" : "BLACK", attackerRoll,
                movingColor == WHITE ? "BLACK" : "WHITE", defenderRoll);
@@ -420,18 +683,30 @@ int move(void)
         {
             printf("%s wins the capture roll and takes the piece.\n",
                    movingColor == WHITE ? "WHITE" : "BLACK");
+            printf("===================================================\n");
             board[toRow][toCol] = piece;
             color[toRow][toCol] = movingColor;
             board[fromRow][fromCol] = Empty;
             color[fromRow][fromCol] = Empty;
+            if (enPassantCapture)
+            {
+                board[captureRow][captureCol] = Empty;
+                color[captureRow][captureCol] = Empty;
+            }
         }
         else if (attackerRoll < defenderRoll)
         {
             printf("%s wins the capture roll. The attacking piece is lost; "
                    "the target stays in place.\n",
                    movingColor == WHITE ? "BLACK" : "WHITE");
+            printf("===================================================\n");
             board[fromRow][fromCol] = Empty;
             color[fromRow][fromCol] = Empty;
+            if (enPassantCapture)
+            {
+                board[toRow][toCol] = Empty;
+                color[toRow][toCol] = Empty;
+            }
         }
         else
         {
@@ -440,6 +715,11 @@ int move(void)
             color[fromRow][fromCol] = Empty;
             board[toRow][toCol] = Empty;
             color[toRow][toCol] = Empty;
+            if (enPassantCapture)
+            {
+                board[captureRow][captureCol] = Empty;
+                color[captureRow][captureCol] = Empty;
+            }
         }
     }
     else
@@ -448,6 +728,15 @@ int move(void)
         color[toRow][toCol] = movingColor;
         board[fromRow][fromCol] = Empty;
         color[fromRow][fromCol] = Empty;
+    }
+
+    en_passant_row = -1;
+    en_passant_col = -1;
+    if (piece == Pawn && abs(toRow - fromRow) == 2 &&
+        board[toRow][toCol] == Pawn && color[toRow][toCol] == movingColor)
+    {
+        en_passant_row = (fromRow + toRow) / 2;
+        en_passant_col = fromCol;
     }
 
     /* Castling: move the rook alongside king */
@@ -467,18 +756,69 @@ int move(void)
         }
     }
 
-    /* Standard pawn promotion: default promotes to Queen */
+    /* Promotion requires winning an opposed roll; the player's roll sets the DC. */
     if (board[toRow][toCol] == Pawn && color[toRow][toCol] == movingColor &&
         ((movingColor == WHITE && toRow == 0) || (movingColor == BLACK && toRow == 7)))
     {
-        printf("Pawn reached the opposite back rank! Promoted to Queen.\n");
-        board[toRow][toCol] = Queen;
+        int promotionRoll = roll_d20();
+        int opponentRoll = roll_d20();
+        printf("Promotion roll: %s rolls %d; %s rolls %d.\n",
+               movingColor == WHITE ? "WHITE" : "BLACK", promotionRoll,
+               movingColor == WHITE ? "BLACK" : "WHITE", opponentRoll);
+
+        if (promotionRoll == 1)
+        {
+            printf("Natural 1: the pawn does not promote.\n");
+        }
+        else if (promotionRoll <= opponentRoll)
+        {
+            printf("The promotion roll was not higher; the pawn remains a pawn.\n");
+        }
+        else
+        {
+            int promotedPiece;
+            if (promotionRoll == 20)
+            {
+                promotedPiece = choose_promotion_piece();
+                if (promotedPiece == Empty)
+                {
+                    fprintf(stderr, "Promotion choice input ended unexpectedly.\n");
+                    return -4;
+                }
+            }
+            else if (promotionRoll <= 5)
+            {
+                promotedPiece = Knight;
+            }
+            else if (promotionRoll <= 10)
+            {
+                promotedPiece = Bishop;
+            }
+            else if (promotionRoll <= 15)
+            {
+                promotedPiece = Rook;
+            }
+            else
+            {
+                promotedPiece = Queen;
+            }
+
+            board[toRow][toCol] = promotedPiece;
+            printf("Pawn promoted to %s.\n",
+                   promotedPiece == Queen ? "Queen" : promotedPiece == Rook ? "Rook"
+                                                  : promotedPiece == Bishop ? "Bishop"
+                                                                            : "Knight");
+        }
     }
 
     turn = (movingColor == WHITE) ? BLACK : WHITE;
     return 1;
 }
 
+/*
+ * Checks the current player's king and prints a warning if it is under attack.
+ * This function reports check without changing the board or the current turn.
+ */
 void check(void)
 {
     if (is_in_check(turn))
@@ -487,6 +827,12 @@ void check(void)
     }
 }
 
+/*
+ * Evaluates the current player's position for checkmate or stalemate by
+ * combining is_in_check() with has_legal_moves(). Prints the appropriate
+ * result and returns 1 when either game-ending condition is reached; otherwise
+ * returns 0.
+ */
 int checkmate(void)
 {
     if (is_in_check(turn) && !has_legal_moves(turn))
@@ -504,29 +850,78 @@ int checkmate(void)
     return 0;
 }
 
-int main(void)
+int show_game(int scenario)
 {
-    srand((unsigned int)time(NULL));
-    init_board();
     printf("-------------------------------------\n");
     printf("               CHENSS                \n");
-    printf("    Standard Chess Mechanics Mode    \n");
+    if (scenario == 1)
+        printf("    Standard Chess Mechanics Mode    \n");
+    else
+        printf("          Scenario %d Mode           \n", scenario);
     printf("-------------------------------------\n");
+    printf("Player 1: %s | Player 2: %s\n",
+           white_player == 1 ? "WHITE" : "BLACK",
+           white_player == 1 ? "BLACK" : "WHITE");
     printf("Enter moves like 'e2' then 'e4'.\n");
-    printf("Type 'q' or 'quit' to forfeit.\n\n");
+    printf("Type 'scenario' to switch games, or 'q' to forfeit.\n\n");
 
     displayboard();
+    check();
+    return checkmate();
+}
+
+/*
+ * Starts in the standard game and lets the user switch to scenarios at either
+ * move prompt. Terminal game outcomes end the program.
+ */
+int main(void)
+{
+#ifdef _WIN32
+    DWORD consoleMode;
+    HANDLE outputHandle = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (GetConsoleMode(outputHandle, &consoleMode) &&
+        !SetConsoleOutputCP(CP_UTF8))
+    {
+        fprintf(stderr, "Warning: could not set the console output to UTF-8.\n");
+    }
+#endif
+
+    srand((unsigned int)time(NULL));
+    white_player = roll_d20() <= 10 ? 1 : 2;
+    int scenario = 1;
+    setup_scenario(scenario);
+    if (show_game(scenario))
+        return 0;
 
     while (1)
     {
-        printf("[%s's Turn]\n", turn == WHITE ? "WHITE (Uppercase)" : "BLACK (Lowercase)");
+        printf("==================================================\n");
+        printf(" Player %d (%s)'s Turn\n",
+               player_for_color(turn), turn == WHITE ? "WHITE" : "BLACK");
+        printf("==================================================\n\n");
         int res = move();
         if (res == -2)
         {
-            printf("\n%s forfeited the game. %s wins!\n",
-                   turn == WHITE ? "WHITE" : "BLACK",
-                   turn == WHITE ? "BLACK" : "WHITE");
+            int winnerColor = turn == WHITE ? BLACK : WHITE;
+            printf("\nPlayer %d (%s) forfeited. Player %d (%s) wins!\n",
+                   player_for_color(turn), turn == WHITE ? "WHITE" : "BLACK",
+                   player_for_color(winnerColor), winnerColor == WHITE ? "WHITE" : "BLACK");
             break;
+        }
+        if (res == -4)
+            return 1;
+        if (res == -3)
+        {
+            scenario = choose_scenario();
+            if (scenario < 1)
+            {
+                fprintf(stderr, "Unable to read a game selection.\n");
+                return 1;
+            }
+            setup_scenario(scenario);
+            if (show_game(scenario))
+                return 0;
+            continue;
         }
         if (res == 1)
         {
@@ -546,11 +941,11 @@ int main(void)
                     printf("%s King was lost. %s wins!\n",
                            whiteKingAlive ? "BLACK" : "WHITE",
                            whiteKingAlive ? "WHITE" : "BLACK");
-                break;
+                return 0;
             }
 
             if (checkmate())
-                break;
+                return 0;
             check();
         }
     }
